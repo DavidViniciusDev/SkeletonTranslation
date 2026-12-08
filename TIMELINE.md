@@ -27,7 +27,7 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ### 2026-12-08 · Features extras H (cabeça), I (movimento das mãos) e J (relação entre as mãos)
 - **Tipo:** Funcionalidade
-- **Commit:** a definir (ainda não commitado)
+- **Commit:** `33888cc`
 - **O quê:** três grupos novos em `--extra-features` (`skeltrans/training/data/features.py`): **H** (6) yaw, pitch e roll da cabeça a partir de nariz, olhos e orelhas da pose, mais a variação entre frames; **I** (22) direção do movimento do punho, deslocamento em 4 e 8 frames, rotação da palma e movimento dos dedos em relação ao punho, por mão; **J** (12) vetor entre os punhos, menor distância entre as pontas das duas mãos (contato), pontas de cada mão até a palma da outra e vetor indicador − nariz. Com A–F + H, I, J a entrada tem 1289 colunas. Custo: ~1,7 ms a mais por frase de 600 frames.
 - **Por quê:** as substituições dominam o WER (o modelo acha o sinal e confunde qual é). D só tinha a velocidade escalar do punho, C só distâncias sem direção e nada descrevia a cabeça; aceno/balanço marcam negação e pergunta, e muitos pares de sinais diferem só no movimento ou no contato.
 - **Padrão:** desligado; sem as letras novas, a entrada é idêntica. As colunas de A–F não mudam (conferido bit a bit), então checkpoints antigos continuam iguais.
