@@ -269,7 +269,7 @@ def build_parser():
                          "manifestos.")
     g = ap.add_argument_group("encoder (precisa ser igual ao do treino de SLT)")
     g.add_argument("--extra-features", default="", metavar="GRUPOS",
-                   help="Grupos de features extras (A-F), como no slt_model.py.")
+                   help="Grupos de features extras (A-F, H, I, J), como no slt_model.py.")
     g.add_argument("--input-norm", action="store_true",
                    help="z-score por coluna; as estatisticas vao no encoder.pt e o treino de SLT "
                         "as mantem.")

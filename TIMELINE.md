@@ -25,13 +25,22 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ## 1. Linha do tempo (mais recente primeiro)
 
+### 2026-12-08 · Features extras H (cabeça), I (movimento das mãos) e J (relação entre as mãos)
+- **Tipo:** Funcionalidade
+- **Commit:** a definir (ainda não commitado)
+- **O quê:** três grupos novos em `--extra-features` (`skeltrans/training/data/features.py`): **H** (6) yaw, pitch e roll da cabeça a partir de nariz, olhos e orelhas da pose, mais a variação entre frames; **I** (22) direção do movimento do punho, deslocamento em 4 e 8 frames, rotação da palma e movimento dos dedos em relação ao punho, por mão; **J** (12) vetor entre os punhos, menor distância entre as pontas das duas mãos (contato), pontas de cada mão até a palma da outra e vetor indicador − nariz. Com A–F + H, I, J a entrada tem 1289 colunas. Custo: ~1,7 ms a mais por frase de 600 frames.
+- **Por quê:** as substituições dominam o WER (o modelo acha o sinal e confunde qual é). D só tinha a velocidade escalar do punho, C só distâncias sem direção e nada descrevia a cabeça; aceno/balanço marcam negação e pergunta, e muitos pares de sinais diferem só no movimento ou no contato.
+- **Padrão:** desligado; sem as letras novas, a entrada é idêntica. As colunas de A–F não mudam (conferido bit a bit), então checkpoints antigos continuam iguais.
+- **Resultado:** a medir (sobre a melhor receita, um grupo por vez e depois H,I,J juntos).
+- **Docs:** `EXTRA_FEATURES.md`, seção 7b de `docs/comandos-treinamento.md`; testes em `tests/test_extra_features_hij.py` (15).
+
 ### 2026-11-24 · Pré-treino do decoder em Gloss2Text
 - **Tipo:** Funcionalidade
 - **Commit:** `674df76`
 - **O quê:** `pretrain_decoder.py` (código em `skeltrans/training/gloss2text.py`) treina o T5 a traduzir as glosas verdadeiras dos manifestos (`tokens` → `text`), só com texto, e salva a melhor época da validação em `<out-dir>/best` (formato Hugging Face). No SLT, basta `--t5 <out-dir>/best`: nenhuma flag nova, e avaliação e inferência carregam o T5 pelo caminho gravado no checkpoint. Com `--test-manifest`, mede o **teto do decoder** (BLEU com glosas perfeitas) em `teto.json`. Opções: `--gloss-noise` / `--noise-mix` (glosas do treino corrompidas como pelo encoder: substituição, deleção, inserção), `--lowercase-glosses`, `--drop-markers`; `--label-smoothing`, `--select-by`, `--seed`, `--low-vram`, `--grad-checkpoint`.
 - **Por quê:** até a v17 o WER caiu a cada treino e o BLEU estacionou em ~19; o gargalo é a tradução. Separar "ler o encoder" de "traduzir a gramática de sinais" deixa ao decoder só a primeira tarefa no SLT, e o teto diz se a meta de 30 é alcançável com esse decoder.
 - **Padrão:** só um script novo; nenhum arquivo existente do treino mudou (treino bit a bit idêntico ao commit anterior).
-- **Resultado:** a medir (teto do decoder; v15 com `--t5 .../best`, mesma semente).
+- **Resultado:** v18 (= v17 com `--t5` pré-treinado, mesma semente): BLEU-4 19,35 contra 18,92 da v17 (+0,43), BLEU-3 +0,47, METEOR −0,18, WER 36,63 (+0,68). Ganho pequeno, dentro do ruído de uma semente; melhor BLEU-4 até agora por margem mínima (19,22 da v15). **Teto do decoder** (GermanT5 nl36, glosas verdadeiras do teste, beam 4): BLEU-4 25,47, BLEU-1 49,07, METEOR 46,44. A v18 chega a ~76% do teto; a meta de 30 está acima do que esse decoder traduz mesmo com glosas perfeitas.
 - **Docs:** `docs/decoder/gloss2text.md`, seção 6b de `docs/comandos-treinamento.md`, `ideas/pretreino-decoder-gloss2text.md`; testes em `tests/test_pretrain_decoder.py` (11).
 
 ### 2026-11-23 · Página de comandos de treinamento
@@ -54,7 +63,7 @@ Resultados de treino novos entram também na tabela da seção 2.
 - **O quê:** `pretrain_encoder.py` (código em `skeltrans/training/pretrain.py` e `models/masked_pose.py`) esconde trechos dos keypoints (`--mask-mode frames|hands|mixed`, `--mask-ratio`, `--mask-span`) e treina o `LandmarkEncoder` a reconstruí-los, sem glosas nem traduções. Gera `encoder.pt` (só o encoder + spec + estatísticas do `--input-norm`; lido com `weights_only=True`). No SLT, `--init-encoder <encoder.pt>` carrega esses pesos como ponto de partida, conferindo antes que `--extra-features`, `--input-norm`, `--encoder-type`, `--d-model`, `--nhead`, `--num-layers` e `--ds-steps` são os mesmos. Novo `KeypointDataset` (manifestos sem texto).
 - **Por quê:** ~7 mil frases é pouco para um encoder que começa do zero; reconstruir keypoints escondidos ensina a estrutura do movimento, o que deve reduzir as substituições (≈23 dos 37,5 de WER da v15). Permite usar keypoints sem rótulo de outros datasets.
 - **Padrão:** desligado; sem `--init-encoder`, o treino é o mesmo de antes. Avaliação e inferência não mudam (o `best.pt` contém tudo).
-- **Resultado:** a medir (comparar com a v15, mesma receita e semente).
+- **Resultado:** v19 (v15 com `--init-encoder` **e** `--t5` pré-treinado, 70 épocas, seed 1): BLEU-4 18,33 (−0,89 vs v15), WER 36,89 (−0,6), com deleções no menor valor até agora (8,58) e substituições maiores (24,46 vs 23,10). Duas mudanças juntas. **v20** (só `--init-encoder`, 100 épocas, patience 20, seed 1; base justa = v17): BLEU-4 18,62 (−0,30), WER 37,90 (+1,95), sub 25,38 (+3,05), del 7,83 (−2,32), ins 4,69 (+1,22). Mesmo padrão da v19: o encoder pré-treinado emite mais glosas (menos deleções), porém mais erradas (mais substituições e inserções). Pré-treinado só com o train do PHOENIX, não ajudou. **v21** (v20 com `--encoder-lr 1e-4`): BLEU-4 17,13 (−1,49 vs v20), WER 41,96 (+4,06), sub 27,67, del 9,29, ins 5,00. Com lr menor o encoder fica mais preso aos pesos do pré-treino e piora: o problema não era o lr destruir o pré-treino, e sim a representação do masked pose modeling não servir para distinguir sinais. Linha do pré-treino do encoder (só com o train do PHOENIX) encerrada por ora.
 - **Docs:** `docs/encoders/pretrain.md`; testes em `tests/test_pretrain_encoder.py` (19).
 
 ### 2026-11-22 · Tour guiado pelo código
@@ -218,6 +227,10 @@ Resultados de treino novos entram também na tabela da seção 2.
 | 2026-11-13 | v16 | v15 com `--lr 3e-5` | 18,76 | 37,97 |
 | 2026-11-13 | concept v1 | `--temporal-mode concept` (lr 3e-5) | 17,98 | 38,25 |
 | 2026-11-24 | v17 | v15 com `--epochs 100 --patience 25` | 18,92 | **35,95** |
+| 2026-12-03 | **v18** | v17 com `--t5` = decoder pré-treinado em Gloss2Text | **19,35** | 36,63 |
+| 2026-12-04 | v19 | v15 com `--t5` pré-treinado **e** `--init-encoder` (os dois pré-treinos) | 18,33 | 36,89 |
+| 2026-12-07 | v20 | v17 com `--init-encoder` (só o encoder pré-treinado) | 18,62 | 37,90 |
+| 2026-12-08 | v21 | v20 com `--encoder-lr 1e-4` (em vez de 3e-4) | 17,13 | 41,96 |
 
 Padrão observado até nov/2026: o WER cai a cada treino, mas o BLEU-4 cresce
 pouco; o gargalo passou para o lado da tradução (decoder).

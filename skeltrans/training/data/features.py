@@ -17,10 +17,28 @@ mantidas intactas; cada grupo abaixo ACRESCENTA colunas ao fim do vetor de
                             sobrancelhas (razões entre distâncias)         5
     F  presença             1/0 por grupo detectado: pose, mão esq,
                             mão dir, face                                 4
+    H  cabeça               giro lateral (yaw), inclinação vertical
+                            (pitch) e inclinação lateral (roll) + a
+                            variação de cada um entre frames               6
+    I  movimento das mãos   direção do movimento do punho (3),
+                            deslocamento do punho em 4 e 8 frames (6),
+                            rotação da palma (1) e movimento dos dedos
+                            em relação ao punho (1) — por mão             22
+    J  relação entre mãos   vetor punho esq. − punho dir. (3), menor
+       e contato            distância entre pontas das duas mãos (1),
+                            menor distância das pontas de cada mão à
+                            palma da outra (2) e vetor ponta do
+                            indicador − nariz de cada mão (6)             12
 
 A, B e E são razões ou ângulos: não dependem da escala do frame. Quando a mão
 (ou a face) não foi detectada, as features dela ficam em 0; o grupo F diz à
-rede que esse 0 significa "ausente".
+rede que esse 0 significa "ausente". Nos grupos H, I e J, uma feature que
+depende de mais de um frame (variação, deslocamento) fica em 0 quando algum
+dos frames envolvidos não tem o ponto, e no início da frase.
+
+Os grupos A–F foram definidos primeiro; H, I e J vieram depois (dez/2026) e
+não alteram as colunas dos anteriores: checkpoints treinados com A–F
+continuam carregando e recebendo a mesma entrada.
 
 Calcular aqui, no Dataset, em vez de gravar nos .npy, permite o ablation de
 grupos sem reextrair a base: cada combinação é só uma flag (--extra-features).
@@ -35,10 +53,17 @@ from skeltrans.common.layout import (FACE, FACE_MASK, INPUT_DIM, L_SHOULDER,
 EPS = 1e-6
 
 # Dimensão acrescentada por grupo (a ordem das colunas segue a ordem das chaves).
-GROUP_DIMS = {"A": 176, "B": 6, "C": 21, "D": 2, "E": 5, "F": 4}
+GROUP_DIMS = {"A": 176, "B": 6, "C": 21, "D": 2, "E": 5, "F": 4,
+              "H": 6, "I": 22, "J": 12}
 GROUP_NAMES = {"A": "configuracao de mao", "B": "orientacao da palma",
                "C": "ponto de articulacao", "D": "movimento",
-               "E": "nao manuais", "F": "presenca"}
+               "E": "nao manuais", "F": "presenca", "H": "cabeca",
+               "I": "movimento das maos", "J": "relacao entre maos e contato"}
+
+# --- pontos da pose usados pela cabeça (índices do MediaPipe Pose) --- #
+_POSE_L_EYE, _POSE_R_EYE, _POSE_L_EAR, _POSE_R_EAR = 2, 5, 7, 8
+# janelas (em frames) do deslocamento do punho no grupo I
+_DISP_WINDOWS = (4, 8)
 
 # --- geometria da mão (índices do MediaPipe Hands, base 0 = punho) --- #
 _FINGERS = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [0, 9, 10, 11, 12],
@@ -67,6 +92,31 @@ def _point_ok(p):
 def _group_ok(pts):
     """(T,K,3) -> (T,) True onde algum ponto do grupo foi detectado."""
     return np.abs(pts).sum(axis=(1, 2)) > 0
+
+
+def _lag(x, ok, k):
+    """``x[t] - x[t-k]`` onde o ponto existe nos dois frames; 0 no resto.
+
+    x: (T, ...) ; ok: (T,) bool. Os k primeiros frames ficam em 0 (não há
+    frame anterior). Devolve (diferença, válido) com as mesmas formas.
+    """
+    diff = np.zeros_like(x)
+    valid = np.zeros(ok.shape, dtype=bool)
+    if k < len(x):
+        valid[k:] = ok[k:] & ok[:-k]
+        diff[k:] = x[k:] - x[:-k]
+    mask = valid.reshape(valid.shape + (1,) * (x.ndim - 1))
+    return np.where(mask, diff, 0.0), valid
+
+
+def _palm_normal(h):
+    """(T,21,3) -> (T,3) normal da palma (sem normalizar), como no grupo B."""
+    return np.cross(h[:, _INDEX_MCP] - h[:, _WRIST], h[:, _PINKY_MCP] - h[:, _WRIST])
+
+
+def _min_pair_dist(a, b):
+    """(T,N,3), (T,M,3) -> (T,) menor distância entre um ponto de a e um de b."""
+    return _norm(a[:, :, None, :] - b[:, None, :, :]).min(axis=(1, 2))
 
 
 # --------------------------------------------------------------------------- #
@@ -175,6 +225,83 @@ def compute_extra(feats, groups):
     if "F" in groups:
         out.append(np.stack([_group_ok(pos[:, sl]) for sl in (POSE, LEFT_HAND, RIGHT_HAND, FACE)],
                             axis=1).astype(np.float64))
+
+    # Os blocos abaixo (H, I, J) vêm depois de A–F, na ordem de GROUP_DIMS:
+    # quem treinou com A–F recebe exatamente as mesmas colunas de antes.
+    nose = pos[:, POSE.start + NOSE]
+    nose_ok = _point_ok(nose)
+
+    if "H" in groups:
+        # Postura da cabeça a partir de nariz, olhos e orelhas da pose. São
+        # ângulos e razões entre distâncias: não dependem da escala nem da
+        # posição do corpo no frame.
+        l_eye, r_eye = pos[:, POSE.start + _POSE_L_EYE], pos[:, POSE.start + _POSE_R_EYE]
+        l_ear, r_ear = pos[:, POSE.start + _POSE_L_EAR], pos[:, POSE.start + _POSE_R_EAR]
+        eye_w, ear_w = _norm(l_eye - r_eye), _norm(l_ear - r_ear)
+        head_ok = (nose_ok & _point_ok(l_eye) & _point_ok(r_eye) & _point_ok(l_ear)
+                   & _point_ok(r_ear) & (eye_w > EPS) & (ear_w > EPS))
+        eye_vec = l_eye - r_eye
+        # roll: ângulo da linha dos olhos no plano da imagem (0 = cabeça reta)
+        roll = np.arctan2(eye_vec[:, 1], eye_vec[:, 0])
+        # yaw: quanto o nariz se desloca para o lado do meio das orelhas
+        yaw = (nose[:, 0] - (l_ear[:, 0] + r_ear[:, 0]) / 2) / np.maximum(ear_w, EPS)
+        # pitch: altura do nariz em relação à linha dos olhos
+        pitch = (nose[:, 1] - (l_eye[:, 1] + r_eye[:, 1]) / 2) / np.maximum(eye_w, EPS)
+        head = np.where(head_ok[:, None], np.stack([yaw, pitch, roll], axis=1), 0.0)
+        d_head, _ = _lag(head, head_ok, 1)                    # aceno, balanço, inclinação
+        d_head[:, 2] = (d_head[:, 2] + np.pi) % (2 * np.pi) - np.pi   # roll em (-pi, pi]
+        out.append(np.concatenate([head, d_head], axis=1))
+
+    if "I" in groups:
+        if feats.shape[-1] >= 6:
+            vel_all = np.asarray(feats[..., 3:6], dtype=np.float64)
+        else:                                       # só posições: diferença finita
+            vel_all = np.zeros_like(pos)
+            vel_all[1:] = pos[1:] - pos[:-1]
+        for h, p, ok, sl in zip(hands, palm, hand_ok, (LEFT_HAND, RIGHT_HAND)):
+            wrist = h[:, _WRIST]
+            # direção do movimento do punho (vetor unitário; 0 parado ou ausente)
+            v = vel_all[:, sl.start + _WRIST]
+            speed = _norm(v)
+            moving = ok & (speed > EPS)
+            direction = np.where(moving[:, None], v / np.maximum(speed, EPS)[:, None], 0.0)
+            # deslocamento do punho em janelas maiores: o arco do movimento
+            disps = [_lag(wrist, ok, k)[0] for k in _DISP_WINDOWS]
+            # rotação da palma: ângulo entre a normal de um frame e a do anterior
+            n = _palm_normal(h)
+            nn = _norm(n)
+            n_ok = ok & (nn > EPS)
+            u = np.where(n_ok[:, None], n / np.maximum(nn, EPS)[:, None], 0.0)
+            rot = np.zeros(T)
+            if T > 1:
+                rot[1:] = np.arctan2(_norm(np.cross(u[1:], u[:-1])), (u[1:] * u[:-1]).sum(-1))
+                rot[1:] *= n_ok[1:] & n_ok[:-1]
+            # movimento dos dedos em relação ao punho (÷ palma): abrir/fechar,
+            # dedos tremulando, sem contar o deslocamento da mão inteira
+            ps = np.where(ok, p, 1.0)[:, None, None]
+            rel = (h[:, 1:] - h[:, :1]) / ps                        # (T,20,3)
+            d_rel, _ = _lag(rel, ok, 1)
+            fingers = _norm(d_rel).mean(axis=1)
+            out.append(np.concatenate([direction, *disps, rot[:, None], fingers[:, None]],
+                                      axis=1))
+
+    if "J" in groups:
+        left, right = hands
+        both = hand_ok[0] & hand_ok[1]
+        # posição de uma mão em relação à outra (com direção, não só distância)
+        between = (left[:, _WRIST] - right[:, _WRIST]) * both[:, None]
+        # contato: menor distância entre pontas das duas mãos
+        tip_tip = _min_pair_dist(left[:, _TIPS], right[:, _TIPS]) * both
+        # pontas de uma mão até o centro da palma da outra
+        palm_ids = [_WRIST, _INDEX_MCP, _MIDDLE_MCP, 13, _PINKY_MCP]
+        centers = [h[:, palm_ids].mean(axis=1, keepdims=True) for h in hands]
+        l_to_r = _min_pair_dist(left[:, _TIPS], centers[1]) * both
+        r_to_l = _min_pair_dist(right[:, _TIPS], centers[0]) * both
+        # ponta do indicador em relação ao nariz (acima/abaixo, frente/lado)
+        to_nose = [(h[:, _INDEX_TIP] - nose) * (ok & nose_ok)[:, None]
+                   for h, ok in zip(hands, hand_ok)]
+        out.append(np.concatenate([between, tip_tip[:, None], l_to_r[:, None],
+                                   r_to_l[:, None], *to_nose], axis=1))
 
     extra = np.concatenate(out, axis=1)
     assert extra.shape[1] == sum(GROUP_DIMS[g] for g in groups), extra.shape

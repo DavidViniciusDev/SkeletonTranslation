@@ -88,7 +88,8 @@ def build_parser():
         help="Grupos de features extras, calculados sob demanda a partir das posicoes e "
              "acrescentados as 1035 colunas de cada frame (separados por virgula): "
              "A=configuracao de mao (176), B=orientacao da palma (6), C=ponto de "
-             "articulacao (21), D=movimento (2), E=nao manuais (5), F=presenca (4). "
+             "articulacao (21), D=movimento (2), E=nao manuais (5), F=presenca (4), "
+             "H=cabeca (6), I=movimento das maos (22), J=relacao entre maos e contato (12). "
              "Ex.: --extra-features A,F. Padrao: nenhum (entrada original). Combine com "
              "--input-norm: as escalas dos grupos sao diferentes. Ver EXTRA_FEATURES.md.")
     ap.add_argument(

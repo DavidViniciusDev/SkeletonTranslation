@@ -20,6 +20,7 @@ mude uma coisa por vez e mantenha a semente.
 | 6 | [Pré-treino do encoder](#6-pré-treino-do-encoder-masked-pose-modeling) | encoder começa pré-treinado | [pretrain.md](encoders/pretrain.md) |
 | 6b | [Pré-treino do decoder](#6b-pré-treino-do-decoder-gloss2text) | decoder começa sabendo traduzir glosas | [gloss2text.md](decoder/gloss2text.md) |
 | 7 | [Augmentation](#7-augmentation-dos-keypoints) | dados variados a cada época | [AUGMENTATION.md](../AUGMENTATION.md) |
+| 7b | [Features extras H, I, J](#7b-features-extras-h-i-j) | cabeça, movimento e contato das mãos na entrada | [EXTRA_FEATURES.md](../EXTRA_FEATURES.md) |
 | 8 | [Multi-GPU](#8-várias-gpus-ddp) | mesmo treino em N GPUs | [MULTI_GPU.md](../MULTI_GPU.md) |
 | 9 | [Depois do treino](#9-depois-do-treino) | avaliação, média, decodificação, inferência | [EVALUATION.md](../EVALUATION.md) |
 
@@ -311,6 +312,29 @@ $PY slt_model.py "${BASE[@]}" --aug-speed 0.2 --aug-spatial 0.2 --aug-noise 0.00
 
 A augmentation também vale no pré-treino (mesmas flags `--aug-*` no
 `pretrain_encoder.py`).
+
+---
+
+## 7b. Features extras H, I, J
+
+Três grupos novos de colunas por frame, somados à receita (que já usa `A`–`F`):
+**H** = cabeça (giro, inclinação e aceno, 6), **I** = movimento das mãos
+(direção, arco, rotação da palma, dedos, 22) e **J** = relação entre as mãos e
+contato (12). Teste um de cada vez e depois os três juntos:
+
+```powershell
+& $PY slt_model.py @BASE --extra-features A,B,C,D,E,F,H     --out-dir checkpoints_phoenix_feat_h
+& $PY slt_model.py @BASE --extra-features A,B,C,D,E,F,I     --out-dir checkpoints_phoenix_feat_i
+& $PY slt_model.py @BASE --extra-features A,B,C,D,E,F,J     --out-dir checkpoints_phoenix_feat_j
+& $PY slt_model.py @BASE --extra-features A,B,C,D,E,F,H,I,J --out-dir checkpoints_phoenix_feat_hij
+```
+
+```bash
+$PY slt_model.py "${BASE[@]}" --extra-features A,B,C,D,E,F,H,I,J --out-dir checkpoints_phoenix_feat_hij
+```
+
+O log confirma a entrada (`[features] extras: A,B,C,D,E,F,H,I,J ... | entrada =
+1289 colunas`). Com `--init-encoder`, o pré-treino precisa usar os mesmos grupos.
 
 ---
 
