@@ -165,10 +165,16 @@ class SLTModel(nn.Module):
             loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)).float(),
                                    labels.reshape(-1), ignore_index=-100,
                                    label_smoothing=label_smoothing)
+        ce, ctc_term = loss, None
         if (self.use_ctc and self.ctc_head is not None
                 and gloss_targets is not None and ctc_weight > 0):
             ctc = self._ctc_loss(ctc_mem, ctc_mask, gloss_targets, gloss_lengths)
-            loss = loss + ctc_weight * ctc
+            ctc_term = ctc_weight * ctc
+            loss = loss + ctc_term
+        # As parcelas ficam disponíveis para o registro --log-loss-parts (só
+        # leitura; a perda devolvida e o backward são os mesmos de sempre).
+        # ``ctc`` já vem multiplicada pelo ctc_weight, como entra na soma.
+        self.last_loss_parts = {"ce": ce, "ctc": ctc_term, "total": loss}
         return loss, out.logits
 
     @torch.no_grad()

@@ -217,6 +217,7 @@ imprime um aviso e continua.
 | Eixo temporal | `--temporal-mode --concept-layers --concept-queries --concept-boundaries --concept-greedy-prob` (ver [docs/encoders/concept.md](docs/encoders/concept.md)) |
 | Otimização | `--epochs --batch-size --lr --encoder-lr --warmup-steps --grad-clip --label-smoothing` |
 | Reprodutibilidade | `--seed` |
+| Diagnóstico | `--log-loss-parts N`: CE e CTC separadas e o gradiente de cada uma no encoder, em `loss_history.jsonl` (só registra; ver [docs/diagnostico-perdas.md](docs/diagnostico-perdas.md)) |
 | Execução | `--num-workers --log-every --out-dir --device` |
 | Monitoramento | `--eval-every --eval-beams --eval-max-samples` |
 | Seleção e parada | `--select-by --patience --min-delta` |

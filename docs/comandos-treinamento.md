@@ -23,6 +23,7 @@ mude uma coisa por vez e mantenha a semente.
 | 7b | [Features extras H, I, J](#7b-features-extras-h-i-j) | cabeça, movimento e contato das mãos na entrada | [EXTRA_FEATURES.md](../EXTRA_FEATURES.md) |
 | 8 | [Multi-GPU](#8-várias-gpus-ddp) | mesmo treino em N GPUs | [MULTI_GPU.md](../MULTI_GPU.md) |
 | 9 | [Depois do treino](#9-depois-do-treino) | avaliação, média, decodificação, inferência | [EVALUATION.md](../EVALUATION.md) |
+| — | Diagnóstico das perdas | `--log-loss-parts 50` em qualquer treino (só registra) | [diagnostico-perdas.md](diagnostico-perdas.md) |
 
 ---
 
@@ -371,6 +372,23 @@ CUDA_VISIBLE_DEVICES=0,1 torchrun --nproc_per_node=2 slt_model.py "${BASE[@]}" \
 ```
 
 Se travar antes da época 1: `NCCL_P2P_DISABLE=1 torchrun ...`.
+
+---
+
+## Diagnóstico das perdas (em qualquer treino)
+
+Acrescente `--log-loss-parts 50` a qualquer comando de treino. O treino não
+muda; o arquivo `<out-dir>/loss_history.jsonl` passa a ter a CE e a CTC
+separadas, o gradiente de cada uma no encoder (normas e cosseno) e, nas linhas
+de época, a validação. Como ler: [diagnostico-perdas.md](diagnostico-perdas.md).
+
+```powershell
+& $PY slt_model.py @BASE --log-loss-parts 50 --out-dir checkpoints_phoenix_diag
+```
+
+```bash
+$PY slt_model.py "${BASE[@]}" --log-loss-parts 50 --out-dir checkpoints_phoenix_diag
+```
 
 ---
 

@@ -18,6 +18,7 @@ from skeltrans.training.config import SELECT_METRICS
 from skeltrans.training.distributed import (barrier, broadcast_from_main, cleanup,
                                             init_distributed, is_distributed,
                                             is_main, mean_across_ranks)
+from skeltrans.training.loss_parts import LossPartsRecorder, grad_conflict
 from skeltrans.training.low_vram import (autocast_ctx, bf16_supported,
                                          make_optimizer, offload_t5_encoder)
 from skeltrans.training.models import SLTModel
@@ -299,6 +300,21 @@ class Trainer:
         loss_best = BestTracker(higher_is_better=False,
                                 min_delta=0.0 if metric_key else min_delta)
         metric_best = BestTracker(higher_is_better=True, min_delta=min_delta)
+
+        # --log-loss-parts N: perdas separadas (CE, CTC) em loss_history.jsonl
+        # e, a cada N passos, o gradiente de cada uma no encoder. Só registra:
+        # nada aqui muda os pesos nem o otimizador. Em DDP o diagnóstico de
+        # gradiente fica desligado (o autograd.grad extra correria fora da
+        # sincronização do DDP); as perdas separadas continuam registradas.
+        parts_every = getattr(cfg, "log_loss_parts", 0) or 0
+        grad_diag = bool(parts_every) and not is_distributed()
+        recorder = LossPartsRecorder() if parts_every else None
+        parts_path = os.path.join(cfg.out_dir, "loss_history.jsonl")
+        if parts_every and self.is_main:
+            print(f"[loss-parts] CE e CTC em {parts_path} | diagnostico de gradiente no "
+                  f"encoder a cada {parts_every} passos"
+                  + ("" if grad_diag else " DESLIGADO (DDP)"))
+        global_step = 0
         for epoch in range(1, cfg.epochs + 1):
             self._epoch = epoch   # usado por _save_best
             self.model.train()
@@ -306,8 +322,23 @@ class Trainer:
             if hasattr(train_dl.sampler, "set_epoch"):
                 train_dl.sampler.set_epoch(epoch)
             running = 0.0
+            if recorder is not None:
+                recorder.reset()
             for step, batch in enumerate(train_dl, 1):
                 loss = self._run_batch(batch)
+                global_step += 1
+                diag_step = parts_every and global_step % parts_every == 0
+                if recorder is not None:
+                    raw_parts = self.raw_model.last_loss_parts
+                    parts = {k: (None if v is None else v.item()) for k, v in raw_parts.items()}
+                    diag = (grad_conflict(self.raw_model.encoder.parameters(),
+                                          raw_parts["ce"], raw_parts["ctc"])
+                            if (grad_diag and diag_step) else None)
+                    recorder.add({**parts, **(diag or {})})
+                    if diag_step and self.is_main:
+                        with open(parts_path, "a", encoding="utf-8") as f:
+                            f.write(json.dumps(recorder.step_row(epoch, step, global_step,
+                                                                 parts, diag)) + "\n")
                 optim.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg.grad_clip)
@@ -334,6 +365,21 @@ class Trainer:
             # métricas de tradução a cada --eval-every épocas (e na última)
             evaluated = bool(eval_every) and (epoch % eval_every == 0 or epoch == cfg.epochs)
             metrics = self._eval_metrics(epoch, eval_dl, val_loss) if evaluated else None
+
+            # linha da época no loss_history.jsonl: médias + validação, num lugar só
+            if recorder is not None and self.is_main:
+                row = recorder.epoch_row(epoch, val_loss, metrics)
+                with open(parts_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                msg = (f"[epoch {epoch}] loss-parts: ce={row.get('ce', 0):.4f}"
+                       + (f" ctc={row['ctc']:.4f}" if row.get("ctc") is not None else ""))
+                if "grad_enc_ce" in row:
+                    msg += f" | grad encoder: ce={row['grad_enc_ce']:.3g}"
+                    if row.get("grad_enc_ctc") is not None:
+                        msg += f" ctc={row['grad_enc_ctc']:.3g}"
+                    if row.get("cos_ce_ctc") is not None:
+                        msg += f" cos={row['cos_ce_ctc']:+.3f}"
+                print(msg)
 
             # checkpoint da época (rank 0; o estado do modelo é idêntico nos ranks)
             if self.is_main:

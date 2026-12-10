@@ -211,6 +211,14 @@ def build_parser():
              "GPU fica muito proximo, mas nao bit a bit (algumas operacoes CUDA, como o "
              "backward do CTC, nao sao deterministicas). Padrao: nenhuma.")
     ap.add_argument(
+        "--log-loss-parts", type=int, default=_TC.log_loss_parts, metavar="N",
+        help="So diagnostico, nao muda o treino. Grava em <out-dir>/loss_history.jsonl a CE e "
+             "a CTC separadas (media por epoca, com a val_loss e as metricas da validacao "
+             "na mesma linha) e, a cada N passos, o gradiente que cada perda manda para o "
+             "encoder: as normas e o cosseno entre elas (> 0 cooperam, < 0 competem). O "
+             "diagnostico de gradiente custa um backward extra nesses passos e fica "
+             "desligado em DDP. Padrao: 0 (desligado). Sugestao: 50.")
+    ap.add_argument(
         "--max-text-len", type=int, default=_DC.max_text_len,
         help="Comprimento maximo (em tokens) do texto-alvo na tokenizacao; textos maiores sao "
              "truncados. Controla o tamanho dos labels e o custo do decoder. Padrao: 64.")
@@ -310,6 +318,7 @@ def args_to_configs(args):
                             eval_max_new_tokens=args.max_text_len,
                             select_by=args.select_by,
                             label_smoothing=args.label_smoothing, seed=args.seed,
+                            log_loss_parts=args.log_loss_parts,
                             init_encoder=args.init_encoder)
     return model_cfg, data_cfg, train_cfg
 
@@ -369,6 +378,8 @@ def main(argv=None):
         sys.exit("Faltou --train-manifest (ou use --smoke-test). Veja o cabecalho do arquivo.")
     if not 0.0 <= args.label_smoothing < 1.0:
         sys.exit("--label-smoothing deve estar em [0, 1).")
+    if args.log_loss_parts < 0:
+        sys.exit("--log-loss-parts deve ser >= 0.")
     if args.encoder_lr is not None and args.encoder_lr <= 0:
         sys.exit("--encoder-lr deve ser > 0.")
     if not 0.0 <= args.aug_speed < 1.0:

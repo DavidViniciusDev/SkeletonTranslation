@@ -120,6 +120,10 @@ class TrainConfig:
     # (o original). Na GPU o resultado fica muito próximo, mas não bit a bit:
     # algumas operações CUDA (ex.: o backward do CTC) não são determinísticas.
     seed: Optional[int] = None
+    # --- registro das perdas separadas (só diagnóstico) --- #
+    # N > 0: CE e CTC por passo em loss_history.jsonl e, a cada N passos, o
+    # gradiente de cada uma no encoder. 0 = desligado. Não muda o treino.
+    log_loss_parts: int = 0
     # --- ponto de partida do encoder --- #
     # Caminho de um encoder.pt do pré-treino (pretrain_encoder.py). None = o
     # encoder começa com pesos aleatórios (o original). Só afeta o início do

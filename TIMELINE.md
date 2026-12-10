@@ -25,6 +25,15 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ## 1. Linha do tempo (mais recente primeiro)
 
+### 2026-12-10 · Registro das perdas separadas e do gradiente de cada uma no encoder
+- **Tipo:** Ferramenta
+- **Commit:** (a commitar)
+- **O quê:** `--log-loss-parts N` grava, num único arquivo (`<out-dir>/loss_history.jsonl`), a CE e a CTC separadas e, a cada N passos, o gradiente que cada uma manda para o encoder (normas e cosseno: > 0 cooperam, < 0 competem). As linhas de época trazem as médias e, na mesma linha, a `val_loss` e as métricas da validação. Código em `skeltrans/training/loss_parts.py`; o `SLTModel` passa a expor as parcelas da perda (`last_loss_parts`). Em DDP, só as perdas separadas (o diagnóstico de gradiente fica desligado).
+- **Por quê:** o encoder recebe gradiente da CE e da CTC; o WER melhora treino após treino e o BLEU não acompanha. Medir se as duas perdas competem decide se vale separá-las (peso da CE no encoder ou treino em fases).
+- **Padrão:** só registra. O treino é bit a bit idêntico com e sem a flag (verificado com o diagnóstico em todo passo e com `--grad-checkpoint`) e ao commit anterior.
+- **Resultado:** a medir no PHOENIX.
+- **Docs:** `docs/diagnostico-perdas.md`; testes em `tests/test_loss_parts.py` (7).
+
 ### 2026-12-08 · mBART no pré-treino do decoder (fase 1: medir o teto)
 - **Tipo:** Funcionalidade
 - **Commit:** (a commitar)
