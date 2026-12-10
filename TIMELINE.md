@@ -25,6 +25,15 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ## 1. Linha do tempo (mais recente primeiro)
 
+### 2026-12-08 · Referências da literatura para cada ideia
+- **Tipo:** Documentação
+- **Commit:** (a commitar)
+- **O quê:** `docs/referencias-literatura.md` associa cada ideia implementada a artigos da literatura (origem, inspiração ou comparação), com as 50 referências conferidas na web e os pontos ainda a conferir antes de citar.
+- **Por quê:** fundamentar cada decisão do framework na literatura, para a tese e as apresentações.
+- **Padrão:** só documentação.
+- **Resultado:** a busca achou o MSKA (Guan et al., 2024), só com keypoints, com BLEU-4 29,03 no teste do PHOENIX-2014T: resultados perto de 30 são possíveis só com esqueleto (com extrator whole-body e vários fluxos).
+- **Docs:** `docs/referencias-literatura.md`.
+
 ### 2026-12-08 · Features extras H (cabeça), I (movimento das mãos) e J (relação entre as mãos)
 - **Tipo:** Funcionalidade
 - **Commit:** `33888cc`
