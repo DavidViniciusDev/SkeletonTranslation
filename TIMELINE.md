@@ -25,6 +25,12 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ## 1. Linha do tempo (mais recente primeiro)
 
+### 2026-12-10 · Ideia: complementar ou substituir a cross-entropy da tradução
+- **Tipo:** Ideia
+- **Commit:** (a commitar)
+- **O quê:** nota `ideas/alternativas-cross-entropy.md` com os limites da CE (alvo pobre, descompasso com o BLEU, viés de exposição) e as alternativas: destilação a partir do professor Gloss2Text (por token e por sequência, a mais promissora), R-Drop, MRT/SCST e as menos indicadas (focal loss, scheduled sampling, unlikelihood), com plano de implementação e de experimentos.
+- **Docs:** pasta `ideas/` (ver seção 3).
+
 ### 2026-12-10 · Registro das perdas separadas e do gradiente de cada uma no encoder
 - **Tipo:** Ferramenta
 - **Commit:** (a commitar)
@@ -268,6 +274,7 @@ pouco; o gargalo passou para o lado da tradução (decoder).
 
 | Data | Ideia | Nota |
 |---|---|---|
+| 2026-12-10 | Complementar ou substituir a CE da tradução: destilação a partir do professor Gloss2Text (por token e por sequência), R-Drop, MRT/SCST | `ideas/alternativas-cross-entropy.md` |
 | 2026-11-24 | Perda de alinhamento entre o encoder de landmarks e o encoder de texto do T5 pré-treinado em Gloss2Text (complemento do pré-treino do decoder) | `ideas/pretreino-decoder-gloss2text.md`, seção 4.1 |
 | 2026-11-22 | Extrator whole-body (Sapiens / RTMPose) convertido para o formato de 115 pontos | `ideas/extrator-whole-body-sapiens.md` |
 | 2026-11-22 | Alinhamento contrastivo entre pose e texto (SignCLIP) | `ideas/alinhamento-contrastivo-pose-texto.md` |
