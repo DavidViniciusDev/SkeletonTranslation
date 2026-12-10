@@ -25,6 +25,15 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ## 1. Linha do tempo (mais recente primeiro)
 
+### 2026-12-08 · mBART no pré-treino do decoder (fase 1: medir o teto)
+- **Tipo:** Funcionalidade
+- **Commit:** (a commitar)
+- **O quê:** o `pretrain_decoder.py` passa a aceitar um mBART em `--t5` (ex.: `facebook/mbart-large-cc25`): o modelo é carregado pela config (`AutoModelForSeq2SeqLM`), o tokenizer recebe os idiomas (`--src-lang`/`--tgt-lang`, padrão `de_DE`) e a geração começa pelo código de idioma (`decoder_start_token_id` no cc25, `forced_bos_token_id` no mBART-50). Nova `--freeze-embeddings` (tira a tabela de embeddings do otimizador; no mBART, ~256M parâmetros). O `slt_model.py` recusa um mBART no `--t5` com mensagem clara (a integração é a fase 2).
+- **Por quê:** o teto do GermanT5 é 25,47, abaixo da meta de 30. Medir o teto do mBART decide, com pouco custo, se vale integrá-lo ao treino de sinais.
+- **Padrão:** sem mudança para o T5: o Gloss2Text com T5 e o treino de sinais são bit a bit idênticos ao commit anterior.
+- **Resultado:** a medir (teto do mBART contra 25,47 do GermanT5).
+- **Docs:** seção 4b de `docs/decoder/gloss2text.md`, seção 6b de `docs/comandos-treinamento.md`; testes em `tests/test_pretrain_decoder_mbart.py` (7).
+
 ### 2026-12-08 · Referências da literatura para cada ideia
 - **Tipo:** Documentação
 - **Commit:** (a commitar)

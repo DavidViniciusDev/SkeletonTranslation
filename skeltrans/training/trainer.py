@@ -413,6 +413,16 @@ def build_and_train(model_cfg, data_cfg, train_cfg):
         if main:
             print(f"[seed] semente {seed} (random/numpy/torch/ordem dos lotes)")
 
+    # O decoder do SLT é da família T5. Um mBART (ex.: o best/ do
+    # pretrain_decoder.py com --t5 facebook/mbart-...) seria montado como T5
+    # com os pesos errados; falha aqui, com mensagem clara.
+    from transformers import AutoConfig
+    decoder_type = AutoConfig.from_pretrained(model_cfg.t5_name).model_type
+    if decoder_type == "mbart":
+        raise ValueError(f"--t5 {model_cfg.t5_name} e um mBART: o slt_model.py ainda so aceita "
+                         "decoders T5 (o mBART serve, por enquanto, para medir o teto no "
+                         "pretrain_decoder.py).")
+
     tokenizer = AutoTokenizer.from_pretrained(model_cfg.t5_name)
     t5 = T5ForConditionalGeneration.from_pretrained(model_cfg.t5_name)
 

@@ -45,6 +45,9 @@ from skeltrans.training.device import resolve_device
 from skeltrans.training.low_vram import autocast_ctx, bf16_supported, make_optimizer
 
 NOISE_OPS = ("sub", "del", "ins")
+# mBART: código de idioma das glosas e do texto quando --src-lang/--tgt-lang
+# não são informados (PHOENIX: glosas e traduções em alemão).
+MBART_DEFAULT_LANG = "de_DE"
 # Proporção padrão das operações do ruído, imitando a decomposição do WER da
 # v15/v17 no PHOENIX (substituição ~62%, deleção ~28%, inserção ~10%).
 DEFAULT_NOISE_MIX = "0.6,0.3,0.1"
@@ -66,7 +69,11 @@ class Gloss2TextConfig:
     noise_mix: str = DEFAULT_NOISE_MIX
     max_src_len: int = 128
     max_text_len: int = 64
+    # --- mBART (ignorados no T5) --- #
+    src_lang: Optional[str] = None
+    tgt_lang: Optional[str] = None
     # --- otimização --- #
+    freeze_embeddings: bool = False
     epochs: int = 30
     batch_size: int = 32
     lr: float = 1e-4
@@ -179,12 +186,15 @@ class Gloss2TextCollate:
     """
 
     def __init__(self, tokenizer, max_src_len, max_text_len, vocab=None, noise=0.0,
-                 mix=None, rng=None):
+                 mix=None, rng=None, target_kw=False):
         self.tok = tokenizer
         self.max_src_len, self.max_text_len = max_src_len, max_text_len
         self.vocab, self.noise = vocab, noise
         self.mix = mix or parse_noise_mix(DEFAULT_NOISE_MIX)
         self.rng = rng or random.Random(0)
+        # mBART com idiomas diferentes na fonte e no alvo: o texto precisa ser
+        # tokenizado como alvo (text_target) para levar o código do tgt_lang
+        self.target_kw = target_kw
 
     def __call__(self, batch):
         glosses = [g for g, _ in batch]
@@ -195,10 +205,60 @@ class Gloss2TextCollate:
         texts = [t for _, t in batch]
         enc = self.tok(srcs, padding=True, truncation=True, max_length=self.max_src_len,
                        return_tensors="pt")
-        labels = self.tok(texts, padding=True, truncation=True, max_length=self.max_text_len,
-                          return_tensors="pt").input_ids
+        tgt_kw = {"text_target": texts} if self.target_kw else {"text": texts}
+        labels = self.tok(padding=True, truncation=True, max_length=self.max_text_len,
+                          return_tensors="pt", **tgt_kw).input_ids
         labels[labels == self.tok.pad_token_id] = -100
         return enc.input_ids, enc.attention_mask, labels, srcs, texts
+
+
+# ------------------------------------------------------------------------- #
+# Família do modelo (T5 ou mBART)
+# ------------------------------------------------------------------------- #
+
+def model_family(name):
+    """``model_type`` da config do modelo (ex.: 't5', 'mbart'), sem baixar os pesos."""
+    from transformers import AutoConfig
+    return AutoConfig.from_pretrained(name).model_type
+
+
+def resolve_langs(family, src_lang=None, tgt_lang=None):
+    """Idiomas de fonte e alvo: só o mBART usa; no resto, informá-los é erro."""
+    if family != "mbart":
+        if src_lang or tgt_lang:
+            raise ValueError(f"--src-lang/--tgt-lang so valem para o mBART "
+                             f"(este modelo e '{family}').")
+        return None, None
+    return src_lang or MBART_DEFAULT_LANG, tgt_lang or MBART_DEFAULT_LANG
+
+
+def load_tokenizer(name, family, src_lang=None, tgt_lang=None):
+    """Tokenizer do modelo; no mBART, já configurado com os idiomas."""
+    from transformers import AutoTokenizer
+    if family != "mbart":
+        return AutoTokenizer.from_pretrained(name)
+    return AutoTokenizer.from_pretrained(name, src_lang=src_lang, tgt_lang=tgt_lang)
+
+
+def generation_overrides(tokenizer, family, tgt_lang=None):
+    """Parâmetros extras do ``generate`` para escrever no idioma certo.
+
+    - T5: nenhum (o decoder começa pelo <pad>, como sempre).
+    - mBART-cc25: o texto é ``X </s> <idioma>`` e o decoder começa pelo código
+      do idioma, mas a config não define esse início: passa-se
+      ``decoder_start_token_id`` explicitamente.
+    - mBART-50: o texto é ``<idioma> X </s>``; força-se o idioma como primeiro
+      token gerado (``forced_bos_token_id``).
+    """
+    if family != "mbart":
+        return {}
+    lang_id = tokenizer.convert_tokens_to_ids(tgt_lang)
+    if lang_id is None or lang_id == tokenizer.unk_token_id:
+        raise ValueError(f"codigo de idioma desconhecido para este tokenizer: {tgt_lang!r} "
+                         "(ex.: de_DE, en_XX)")
+    if "MBart50" in type(tokenizer).__name__:
+        return {"forced_bos_token_id": lang_id}
+    return {"decoder_start_token_id": lang_id}
 
 
 # ------------------------------------------------------------------------- #
@@ -217,10 +277,13 @@ def seq2seq_loss(model, input_ids, attention_mask, labels, label_smoothing=0.0):
 
 
 @torch.no_grad()
-def evaluate(model, tokenizer, dl, device, num_beams=4, max_new_tokens=64, use_bf16=False):
+def evaluate(model, tokenizer, dl, device, num_beams=4, max_new_tokens=64, use_bf16=False,
+             gen_kwargs=None):
     """Perda (cross-entropy pura) e BLEU/METEOR de ``dl``.
 
-    Devolve ``(val_loss, metrics, rows)``, com ``rows`` = [{src, ref, hyp}].
+    ``gen_kwargs`` vai para o ``generate`` (no mBART, o token inicial do
+    idioma; ver ``generation_overrides``). Devolve ``(val_loss, metrics, rows)``,
+    com ``rows`` = [{src, ref, hyp}].
     """
     from skeltrans.training.metrics import compute_metrics
 
@@ -235,7 +298,8 @@ def evaluate(model, tokenizer, dl, device, num_beams=4, max_new_tokens=64, use_b
             with autocast_ctx(use_bf16):
                 total += seq2seq_loss(model, input_ids, attn, labels).item()
                 ids = model.generate(input_ids=input_ids, attention_mask=attn,
-                                     num_beams=num_beams, max_new_tokens=max_new_tokens)
+                                     num_beams=num_beams, max_new_tokens=max_new_tokens,
+                                     **(gen_kwargs or {}))
             n_batches += 1
             hyps = tokenizer.batch_decode(ids, skip_special_tokens=True)
             rows.extend({"src": s, "ref": t.strip(), "hyp": h.strip()}
@@ -254,8 +318,7 @@ def _loader(ds, collate, cfg, shuffle=False, seed=None):
 
 def build_and_train(cfg):
     """Treina o Gloss2Text descrito por ``cfg``. Devolve um resumo (dict)."""
-    from transformers import (AutoTokenizer, T5ForConditionalGeneration,
-                              get_linear_schedule_with_warmup)
+    from transformers import AutoModelForSeq2SeqLM, get_linear_schedule_with_warmup
 
     from skeltrans.training.trainer import BestTracker, seed_everything
 
@@ -267,15 +330,23 @@ def build_and_train(cfg):
         seed_everything(cfg.seed)
         print(f"[seed] semente {cfg.seed}")
 
-    tokenizer = AutoTokenizer.from_pretrained(cfg.t5_name)
-    model = T5ForConditionalGeneration.from_pretrained(cfg.t5_name).to(device)
+    # T5 ou mBART: o AutoModel carrega a classe certa pela config do modelo
+    family = model_family(cfg.t5_name)
+    src_lang, tgt_lang = resolve_langs(family, cfg.src_lang, cfg.tgt_lang)
+    tokenizer = load_tokenizer(cfg.t5_name, family, src_lang, tgt_lang)
+    model = AutoModelForSeq2SeqLM.from_pretrained(cfg.t5_name).to(device)
+    gen_kw = generation_overrides(tokenizer, family, tgt_lang)
+    target_kw = family == "mbart" and src_lang != tgt_lang
+    if family == "mbart":
+        print(f"[gloss2text] mBART | idiomas: glosas {src_lang} -> texto {tgt_lang} | "
+              f"geracao: {gen_kw}")
     norm = {"lowercase": cfg.lowercase_glosses, "drop_markers": cfg.drop_markers}
     train_ds = GlossTextDataset(cfg.train_manifest, **norm)
     if not len(train_ds):
         raise ValueError(f"{cfg.train_manifest} nao tem pares (glosas, texto).")
     vocab = train_ds.vocab()
     mix = parse_noise_mix(cfg.noise_mix)
-    print(f"[gloss2text] T5: {cfg.t5_name} | treino: {len(train_ds)} pares "
+    print(f"[gloss2text] modelo: {cfg.t5_name} ({family}) | treino: {len(train_ds)} pares "
           f"({train_ds.skipped} ignorados) | {len(vocab)} glosas distintas")
     if cfg.gloss_noise > 0:
         print(f"[gloss2text] ruido nas glosas do treino: p={cfg.gloss_noise:g} "
@@ -283,9 +354,10 @@ def build_and_train(cfg):
 
     noise_rng = random.Random(cfg.seed if cfg.seed is not None else 0)
     train_dl = _loader(train_ds, Gloss2TextCollate(tokenizer, cfg.max_src_len, cfg.max_text_len,
-                                                   vocab, cfg.gloss_noise, mix, noise_rng),
+                                                   vocab, cfg.gloss_noise, mix, noise_rng,
+                                                   target_kw=target_kw),
                        cfg, shuffle=True, seed=cfg.seed)
-    clean = Gloss2TextCollate(tokenizer, cfg.max_src_len, cfg.max_text_len)
+    clean = Gloss2TextCollate(tokenizer, cfg.max_src_len, cfg.max_text_len, target_kw=target_kw)
     val_dl = None
     if cfg.val_manifest:
         val_ds = GlossTextDataset(cfg.val_manifest, **norm)
@@ -296,7 +368,16 @@ def build_and_train(cfg):
         model.config.use_cache = False
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     use_bf16 = cfg.low_vram and bf16_supported(device)
-    optim = make_optimizer(model.parameters(), cfg.lr, low_vram=cfg.low_vram)
+    params = model.parameters()
+    if cfg.freeze_embeddings:
+        # a tabela de embeddings (no mBART, ~256M parâmetros pelos 250k tokens)
+        # deixa de treinar: sem gradiente nem estado do AdamW para ela
+        model.get_input_embeddings().weight.requires_grad_(False)
+        params = [p for p in model.parameters() if p.requires_grad]
+        n_frozen = model.get_input_embeddings().weight.numel()
+        print(f"[gloss2text] embeddings congelados ({n_frozen / 1e6:.0f}M parametros fora do "
+              f"otimizador)")
+    optim = make_optimizer(params, cfg.lr, low_vram=cfg.low_vram)
     total_steps = len(train_dl) * cfg.epochs
     sched = get_linear_schedule_with_warmup(optim, cfg.warmup_steps, total_steps)
 
@@ -332,7 +413,7 @@ def build_and_train(cfg):
         msg = f"[epoch {epoch}] train_loss={train_loss:.4f}"
         if val_dl is not None:
             val_loss, metrics, _ = evaluate(model, tokenizer, val_dl, device, cfg.eval_beams,
-                                            cfg.max_text_len, use_bf16)
+                                            cfg.max_text_len, use_bf16, gen_kw)
             record.update(val_loss=val_loss, **metrics)
             msg += f" val_loss={val_loss:.4f} " + " ".join(f"{k}={v:.2f}" for k, v in metrics.items())
             score = metrics[metric_key] if metric_key else val_loss
@@ -352,11 +433,16 @@ def build_and_train(cfg):
             break
 
     summary = {"best_epoch": tracker.best_epoch, "best_score": tracker.best,
-               "select_by": cfg.select_by, "epochs_run": epoch, "best_dir": best_dir}
+               "select_by": cfg.select_by, "epochs_run": epoch, "best_dir": best_dir,
+               "family": family}
     if cfg.test_manifest:
         summary["teto"] = evaluate_test(cfg, best_dir, device, use_bf16)
-    print(f"Pre-treino Gloss2Text concluido (melhor epoca {tracker.best_epoch}). Use no SLT:\n"
-          f"  python3 slt_model.py ... --t5 {best_dir}")
+    if family == "mbart":
+        print(f"Pre-treino Gloss2Text concluido (melhor epoca {tracker.best_epoch}). O best/ do "
+              f"mBART serve, por enquanto, para medir o teto: o slt_model.py ainda so aceita T5.")
+    else:
+        print(f"Pre-treino Gloss2Text concluido (melhor epoca {tracker.best_epoch}). Use no SLT:\n"
+              f"  python3 slt_model.py ... --t5 {best_dir}")
     return summary
 
 
@@ -366,15 +452,20 @@ def evaluate_test(cfg, best_dir, device, use_bf16=False):
     O teste não participa de nenhuma escolha (a época vem da validação); ele só
     mede o teto, gravado em ``teto.json`` com as traduções.
     """
-    from transformers import AutoTokenizer, T5ForConditionalGeneration
+    from transformers import AutoModelForSeq2SeqLM
 
-    tokenizer = AutoTokenizer.from_pretrained(best_dir)
-    model = T5ForConditionalGeneration.from_pretrained(best_dir).to(device)
+    family = model_family(best_dir)
+    src_lang, tgt_lang = resolve_langs(family, cfg.src_lang, cfg.tgt_lang)
+    tokenizer = load_tokenizer(best_dir, family, src_lang, tgt_lang)
+    model = AutoModelForSeq2SeqLM.from_pretrained(best_dir).to(device)
     test_ds = GlossTextDataset(cfg.test_manifest, lowercase=cfg.lowercase_glosses,
                                drop_markers=cfg.drop_markers)
-    dl = _loader(test_ds, Gloss2TextCollate(tokenizer, cfg.max_src_len, cfg.max_text_len), cfg)
+    collate = Gloss2TextCollate(tokenizer, cfg.max_src_len, cfg.max_text_len,
+                                target_kw=family == "mbart" and src_lang != tgt_lang)
+    dl = _loader(test_ds, collate, cfg)
     test_loss, metrics, rows = evaluate(model, tokenizer, dl, device, cfg.eval_beams,
-                                        cfg.max_text_len, use_bf16)
+                                        cfg.max_text_len, use_bf16,
+                                        generation_overrides(tokenizer, family, tgt_lang))
     print("\n== Teto do decoder (teste, glosas verdadeiras) ==")
     for k, v in metrics.items():
         print(f"  {k:8s}: {v}")
@@ -406,7 +497,15 @@ def build_parser():
                     help="Manifesto de teste: so mede o TETO do decoder no fim (teto.json); nao "
                          "participa de nenhuma escolha.")
     ap.add_argument("--t5", default=d.t5_name,
-                    help="T5 de partida (o mesmo que sera usado no SLT). Padrao: o do slt_model.py.")
+                    help="Modelo de partida: um T5 (o mesmo que sera usado no SLT) ou um mBART "
+                         "(ex.: facebook/mbart-large-cc25), so para medir o teto por enquanto. "
+                         "Padrao: o T5 do slt_model.py.")
+    mb = ap.add_argument_group("mBART (ignorado no T5)")
+    mb.add_argument("--src-lang", default=None,
+                    help=f"Codigo de idioma das glosas no mBART. Padrao: {MBART_DEFAULT_LANG}.")
+    mb.add_argument("--tgt-lang", default=None,
+                    help=f"Codigo de idioma do texto no mBART: o decoder comeca por ele. "
+                         f"Padrao: {MBART_DEFAULT_LANG}.")
     g = ap.add_argument_group("glosas")
     g.add_argument("--lowercase-glosses", action="store_true",
                    help="Glosas em minusculas (aproxima as subpalavras do texto comum).")
@@ -438,6 +537,10 @@ def build_parser():
     o.add_argument("--eval-beams", type=int, default=d.eval_beams,
                    help="Beams na geracao da validacao e do teste. Padrao: 4.")
     o.add_argument("--seed", type=int, default=None)
+    o.add_argument("--freeze-embeddings", action="store_true",
+                   help="Congela a tabela de embeddings (sem gradiente nem estado do otimizador). "
+                        "Economiza memoria, sobretudo no mBART (~256M parametros so de "
+                        "embeddings pelos 250k tokens).")
     e = ap.add_argument_group("execucao")
     e.add_argument("--num-workers", type=int, default=d.num_workers,
                    help="Padrao: 0 (dados so de texto; com >0 o ruido deixa de ser reproduzivel).")
@@ -456,7 +559,8 @@ def args_to_config(args):
         test_manifest=args.test_manifest, t5_name=args.t5,
         lowercase_glosses=args.lowercase_glosses, drop_markers=args.drop_markers,
         gloss_noise=args.gloss_noise, noise_mix=args.noise_mix, max_src_len=args.max_src_len,
-        max_text_len=args.max_text_len, epochs=args.epochs, batch_size=args.batch_size,
+        max_text_len=args.max_text_len, src_lang=args.src_lang, tgt_lang=args.tgt_lang,
+        freeze_embeddings=args.freeze_embeddings, epochs=args.epochs, batch_size=args.batch_size,
         lr=args.lr, warmup_steps=args.warmup_steps, grad_clip=args.grad_clip,
         label_smoothing=args.label_smoothing, patience=args.patience,
         select_by=args.select_by, eval_beams=args.eval_beams, seed=args.seed,
@@ -483,31 +587,41 @@ def validate_args(args):
     return None
 
 
-def toy_tokenizer(words, save_dir):
+def toy_tokenizer(words, save_dir, lang_code=None):
     """Tokenizer de palavras inteiras, montado localmente (sem download).
 
     Só para o smoke test e os testes: <pad>=0 (o decoder_start do T5),
-    </s>=1 acrescentado ao fim de cada frase, como nos tokenizers T5.
+    </s>=1 acrescentado ao fim de cada frase, como nos tokenizers T5. Com
+    ``lang_code`` (ex.: "de_DE", id 3), imita o mBART-cc25: ``X </s> de_DE``.
     """
     from tokenizers import Tokenizer, models, pre_tokenizers, processors
     from transformers import PreTrainedTokenizerFast
 
     vocab = {"<pad>": 0, "</s>": 1, "<unk>": 2}
+    if lang_code:
+        vocab[lang_code] = 3
     for w in sorted(set(words)):
         vocab.setdefault(w, len(vocab))
     tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok.post_processor = processors.TemplateProcessing(single="$A </s>",
-                                                       special_tokens=[("</s>", 1)])
+    if lang_code:
+        tok.post_processor = processors.TemplateProcessing(
+            single=f"$A </s> {lang_code}", special_tokens=[("</s>", 1), (lang_code, 3)])
+    else:
+        tok.post_processor = processors.TemplateProcessing(single="$A </s>",
+                                                           special_tokens=[("</s>", 1)])
+    extra = {"additional_special_tokens": [lang_code]} if lang_code else {}
     fast = PreTrainedTokenizerFast(tokenizer_object=tok, pad_token="<pad>", eos_token="</s>",
-                                   unk_token="<unk>")
+                                   unk_token="<unk>", **extra)
     fast.save_pretrained(save_dir)
     return fast
 
 
-def write_toy_corpus(tmp, n_train=12, n_val=4):
-    """Manifestos sintéticos (glosas -> frase) e um T5 minúsculo com tokenizer
-    local, em ``tmp``. Devolve (train, val, t5_dir)."""
+def write_toy_corpus(tmp, n_train=12, n_val=4, family="t5"):
+    """Manifestos sintéticos (glosas -> frase) e um modelo minúsculo com
+    tokenizer local, em ``tmp``: T5 (padrão) ou mBART (``family="mbart"``,
+    com o formato do cc25 e sem decoder_start na config, como o original).
+    Devolve (train, val, model_dir)."""
     from transformers import T5Config, T5ForConditionalGeneration
 
     pairs = [(["MORGEN", "REGEN", "NORD"], "morgen regnet es im norden"),
@@ -526,6 +640,17 @@ def write_toy_corpus(tmp, n_train=12, n_val=4):
             json.dump(items(n), f)
         paths.append(p)
     words = [w for g, t in pairs for w in g + [x.lower() for x in g] + t.split()]
+    if family == "mbart":
+        from transformers import MBartConfig, MBartForConditionalGeneration
+        mb_dir = os.path.join(tmp, "mbart")
+        tok = toy_tokenizer(words, mb_dir, lang_code=MBART_DEFAULT_LANG)
+        cfg = MBartConfig(vocab_size=len(tok), d_model=32, encoder_layers=1, decoder_layers=1,
+                          encoder_attention_heads=2, decoder_attention_heads=2,
+                          encoder_ffn_dim=64, decoder_ffn_dim=64, max_position_embeddings=64,
+                          pad_token_id=0, eos_token_id=1, bos_token_id=2,
+                          decoder_start_token_id=None, forced_eos_token_id=1)
+        MBartForConditionalGeneration(cfg).save_pretrained(mb_dir)
+        return paths[0], paths[1], mb_dir
     t5_dir = os.path.join(tmp, "t5")
     tok = toy_tokenizer(words, t5_dir)
     cfg = T5Config(vocab_size=len(tok), d_model=32, d_ff=64, num_layers=1, num_decoder_layers=1,

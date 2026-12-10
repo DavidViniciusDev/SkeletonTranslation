@@ -274,6 +274,27 @@ $PY pretrain_decoder.py \
 Variações da etapa 1: `--gloss-noise 0.35` (glosas do treino com erros, como
 as do encoder), `--lowercase-glosses`, `--drop-markers`.
 
+**Teto com o mBART** (só a etapa 1, por enquanto: o `slt_model.py` ainda aceita
+apenas T5). Compare o BLEU-4 do `teto.json` com o do GermanT5 (25,47).
+
+```powershell
+& $PY pretrain_decoder.py `
+    --train-manifest $DATA\interim\train.json --val-manifest $DATA\interim\dev.json `
+    --test-manifest $DATA\interim\test.json --t5 facebook/mbart-large-cc25 --lowercase-glosses `
+    --epochs 30 --batch-size 16 --lr 5e-5 --warmup-steps 400 --label-smoothing 0.1 `
+    --eval-beams 4 --select-by bleu4 --patience 10 `
+    --low-vram --grad-checkpoint --freeze-embeddings --seed 1 --out-dir checkpoints_gloss2text_mbart
+```
+
+```bash
+$PY pretrain_decoder.py \
+    --train-manifest "$DATA/interim/train.json" --val-manifest "$DATA/interim/dev.json" \
+    --test-manifest "$DATA/interim/test.json" --t5 facebook/mbart-large-cc25 --lowercase-glosses \
+    --epochs 30 --batch-size 16 --lr 5e-5 --warmup-steps 400 --label-smoothing 0.1 \
+    --eval-beams 4 --select-by bleu4 --patience 10 \
+    --low-vram --grad-checkpoint --freeze-embeddings --seed 1 --out-dir checkpoints_gloss2text_mbart
+```
+
 **Etapa 2: SLT a partir do decoder pré-treinado.** O `--t5` depois do `@BASE`
 substitui o da receita.
 

@@ -104,6 +104,48 @@ Com `--num-workers 0` (o padrão) e `--seed`, ele é reproduzível.
 
 ---
 
+## 4b. Medir o teto com o mBART
+
+O `pretrain_decoder.py` também aceita um **mBART** (ex.: `facebook/mbart-large-cc25`,
+pré-treinado em 25 línguas, decoder usado pelos trabalhos mais fortes no
+PHOENIX). Por enquanto, isso serve só para **medir o teto**: o `slt_model.py`
+ainda aceita apenas decoders T5 e recusa um mBART com mensagem clara.
+
+```bash
+python3 pretrain_decoder.py \
+    --train-manifest data_phoenix/interim/train.json \
+    --val-manifest   data_phoenix/interim/dev.json \
+    --test-manifest  data_phoenix/interim/test.json \
+    --t5 facebook/mbart-large-cc25 \
+    --lowercase-glosses \
+    --epochs 30 --batch-size 16 --lr 5e-5 --warmup-steps 400 --label-smoothing 0.1 \
+    --eval-beams 4 --select-by bleu4 --patience 10 \
+    --low-vram --grad-checkpoint --freeze-embeddings \
+    --seed 1 --device cuda:0 --out-dir checkpoints_gloss2text_mbart
+```
+
+O que muda com o mBART (automático, detectado pela config do modelo):
+
+- **Código de idioma:** o tokenizer acrescenta `</s> de_DE` ao fim das glosas e
+  do texto, e a geração começa pelo `de_DE` (`decoder_start_token_id`, que a
+  config do cc25 não define). `--src-lang` e `--tgt-lang` mudam os idiomas
+  (padrão `de_DE` nos dois); num T5, informá-los é erro.
+- **`--lowercase-glosses`:** recomendado. Em maiúsculas, o tokenizer do mBART
+  quebra as glosas em pedaços sem sentido (`MORGEN` → `MOR` + `GEN`).
+- **Memória:** o mBART-large tem ~610M parâmetros, dos quais ~256M são a tabela
+  de embeddings dos 250k tokens. `--freeze-embeddings` tira essa tabela do
+  otimizador (sem gradiente nem estado do AdamW); `--low-vram` usa o AdamW 8-bit
+  se o `bitsandbytes` estiver instalado; `--grad-checkpoint` e `--batch-size 16`
+  (ou 8) reduzem as ativações.
+- **Download:** os pesos do mBART-large-cc25 têm ~2,4 GB.
+
+**Como ler o resultado:** compare o BLEU-4 do `teto.json` com o teto do
+GermanT5 (**25,47**). Um teto claramente maior (ex.: 27 ou mais) justifica a
+fase 2, a integração do mBART ao `slt_model.py`. Um teto parecido mostra que o
+limite é do próprio Gloss2Text no PHOENIX, não do decoder.
+
+---
+
 ## 5. Plano de experimentos
 
 Cada linha muda uma coisa; compare BLEU-4, METEOR e WER com a v15 (mesma
@@ -125,7 +167,14 @@ Registre os resultados no [TIMELINE.md](../../TIMELINE.md) (seção 2).
 ```bash
 python3 pretrain_decoder.py --smoke-test     # CPU, sem dados nem download
 python3 tests/test_pretrain_decoder.py       # 11 testes
+python3 tests/test_pretrain_decoder_mbart.py # 7 testes (mBART minúsculo, offline)
 ```
+
+Os testes do mBART cobrem: detecção da família pela config, idiomas (padrão e
+erro no T5), o código de idioma no fim das glosas e dos rótulos, o início da
+geração em `de_DE` (cc25) ou por `forced_bos_token_id` (mBART-50), um treino que
+aprende até BLEU-4 100, `--freeze-embeddings` mantendo a tabela intacta e a
+recusa do mBART no `slt_model.py`.
 
 Os testes cobrem: normalização e ruído das glosas, leitura dos manifestos,
 lotes e rótulos, label smoothing, um treino que **aprende de verdade** (o T5
