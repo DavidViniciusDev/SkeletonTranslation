@@ -27,13 +27,13 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ### 2026-12-10 · Ideia: complementar ou substituir a cross-entropy da tradução
 - **Tipo:** Ideia
-- **Commit:** (a commitar)
+- **Commit:** `a9a8e1a`
 - **O quê:** nota `ideas/alternativas-cross-entropy.md` com os limites da CE (alvo pobre, descompasso com o BLEU, viés de exposição) e as alternativas: destilação a partir do professor Gloss2Text (por token e por sequência, a mais promissora), R-Drop, MRT/SCST e as menos indicadas (focal loss, scheduled sampling, unlikelihood), com plano de implementação e de experimentos.
 - **Docs:** pasta `ideas/` (ver seção 3).
 
 ### 2026-12-10 · Registro das perdas separadas e do gradiente de cada uma no encoder
 - **Tipo:** Ferramenta
-- **Commit:** (a commitar)
+- **Commit:** `be51e6b`
 - **O quê:** `--log-loss-parts N` grava, num único arquivo (`<out-dir>/loss_history.jsonl`), a CE e a CTC separadas e, a cada N passos, o gradiente que cada uma manda para o encoder (normas e cosseno: > 0 cooperam, < 0 competem). As linhas de época trazem as médias e, na mesma linha, a `val_loss` e as métricas da validação. Código em `skeltrans/training/loss_parts.py`; o `SLTModel` passa a expor as parcelas da perda (`last_loss_parts`). Em DDP, só as perdas separadas (o diagnóstico de gradiente fica desligado).
 - **Por quê:** o encoder recebe gradiente da CE e da CTC; o WER melhora treino após treino e o BLEU não acompanha. Medir se as duas perdas competem decide se vale separá-las (peso da CE no encoder ou treino em fases).
 - **Padrão:** só registra. O treino é bit a bit idêntico com e sem a flag (verificado com o diagnóstico em todo passo e com `--grad-checkpoint`) e ao commit anterior.
@@ -42,7 +42,7 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ### 2026-12-08 · mBART no pré-treino do decoder (fase 1: medir o teto)
 - **Tipo:** Funcionalidade
-- **Commit:** (a commitar)
+- **Commit:** `34a83a3`
 - **O quê:** o `pretrain_decoder.py` passa a aceitar um mBART em `--t5` (ex.: `facebook/mbart-large-cc25`): o modelo é carregado pela config (`AutoModelForSeq2SeqLM`), o tokenizer recebe os idiomas (`--src-lang`/`--tgt-lang`, padrão `de_DE`) e a geração começa pelo código de idioma (`decoder_start_token_id` no cc25, `forced_bos_token_id` no mBART-50). Nova `--freeze-embeddings` (tira a tabela de embeddings do otimizador; no mBART, ~256M parâmetros). O `slt_model.py` recusa um mBART no `--t5` com mensagem clara (a integração é a fase 2).
 - **Por quê:** o teto do GermanT5 é 25,47, abaixo da meta de 30. Medir o teto do mBART decide, com pouco custo, se vale integrá-lo ao treino de sinais.
 - **Padrão:** sem mudança para o T5: o Gloss2Text com T5 e o treino de sinais são bit a bit idênticos ao commit anterior.
@@ -51,7 +51,7 @@ Resultados de treino novos entram também na tabela da seção 2.
 
 ### 2026-12-08 · Referências da literatura para cada ideia
 - **Tipo:** Documentação
-- **Commit:** (a commitar)
+- **Commit:** `4e14342`
 - **O quê:** `docs/referencias-literatura.md` associa cada ideia implementada a artigos da literatura (origem, inspiração ou comparação), com as 50 referências conferidas na web e os pontos ainda a conferir antes de citar.
 - **Por quê:** fundamentar cada decisão do framework na literatura, para a tese e as apresentações.
 - **Padrão:** só documentação.
